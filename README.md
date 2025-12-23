@@ -34,6 +34,12 @@ An AI-powered entertainment recommendation engine with a stunning animated UI. G
 - Node.js 16+
 - Ollama with Llama 3.2 model installed
 
+### Data Files
+
+The CSV data files are not included in this repository due to GitHub's file size limits. You'll need to obtain the movie and TV show metadata CSV files and place them in:
+- `Movies/` directory (movies_metadata.csv, movie_cast.csv, movie_crew.csv, etc.)
+- `TV/` directory (tv_metadata.csv, tv_cast.csv, tv_crew.csv, etc.)
+
 ### Backend Setup
 
 ```bash
