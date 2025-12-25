@@ -142,14 +142,29 @@ async def recommend(request: QueryRequest):
         master_prompt = f.read()
 
     final_prompt = f"""
-    {master_prompt}
-    
-    USER_QUERY: "{request.user_query}"
-    
-    CANDIDATE_LIST:
-    {candidates_str}
-    
-    Remember: Return ONLY a JSON array of 10 items with id, title, media_type, year, and match_reason fields.
+You are a movie and TV show recommendation engine. Analyze this query: "{request.user_query}"
+
+Here are the candidate items (ID: Title, Year, Type):
+{candidates_str}
+
+Task: Select the top 10 MOVIES and top 5 TV SHOWS that best match the query.
+
+Return your response with the JSON in a code block like this:
+
+```json
+{{
+  "movies": [
+    {{"id": "123", "title": "Movie Name", "media_type": "movie", "year": "2020", "match_reason": "Action-packed thriller"}},
+    {{"id": "456", "title": "Another Movie", "media_type": "movie", "year": "2021", "match_reason": "Epic adventure"}}
+  ],
+  "tv_shows": [
+    {{"id": "789", "title": "TV Show Name", "media_type": "tv", "year": "2022", "match_reason": "Gripping drama series"}},
+    {{"id": "012", "title": "Another Show", "media_type": "tv", "year": "2023", "match_reason": "Must-watch comedy"}}
+  ]
+}}
+```
+
+CRITICAL: Return exactly 10 movies and 5 TV shows. Each item needs: id, title, media_type, year, match_reason (max 10 words).
     """
 
     # 3. Call Ollama
@@ -164,33 +179,66 @@ async def recommend(request: QueryRequest):
         )
         response.raise_for_status()
         llm_output = response.json().get("response", "")
-        print(f"DEBUG: Raw LLM Output: {llm_output[:1000]}...") 
+        print(f"DEBUG: Raw LLM Output length: {len(llm_output)}") 
+        print(f"DEBUG: First 500 chars: {llm_output[:500]}")
         
         import re
-        final_response = {"response": "Here are my curated recommendations.", "items": []}
+        final_response = {"response": "Here are my curated recommendations.", "movies": [], "tv_shows": []}
 
-        # Try to extract JSON array with regex
-        array_match = re.search(r'\[[\s\S]*?\]', llm_output)
-        
-        if array_match:
-            json_str = array_match.group(0)
+        # Try to extract JSON from markdown code block first (object with movies and tv_shows)
+        code_block_match = re.search(r'```(?:json)?\s*(\{[\s\S]*?\})\s*```', llm_output)
+        if code_block_match:
+            json_str = code_block_match.group(1)
+            print(f"DEBUG: Found JSON in code block, length: {len(json_str)}")
             try:
-                items = json.loads(json_str)
-                if isinstance(items, list) and len(items) > 0:
-                    # Enrich with poster_url from candidates
-                    for item in items:
-                        # Find matching candidate by ID
+                data = json.loads(json_str)
+                if isinstance(data, dict):
+                    movies = data.get('movies', [])
+                    tv_shows = data.get('tv_shows', [])
+                    
+                    # Enrich movies with poster_url
+                    for item in movies:
                         for i in range(len(results['ids'][0])):
                             meta = results['metadatas'][0][i]
                             if str(meta['id']) == str(item.get('id')):
                                 item['poster_url'] = meta.get('poster_url', '')
                                 break
                     
-                    final_response["items"] = items
-                    final_response["response"] = f"I found {len(items)} recommendations for you."
-                    print(f"DEBUG: Successfully parsed {len(items)} items")
-            except Exception as e:
+                    # Enrich TV shows with poster_url
+                    for item in tv_shows:
+                        for i in range(len(results['ids'][0])):
+                            meta = results['metadatas'][0][i]
+                            if str(meta['id']) == str(item.get('id')):
+                                item['poster_url'] = meta.get('poster_url', '')
+                                break
+                    
+                    final_response["movies"] = movies
+                    final_response["tv_shows"] = tv_shows
+                    final_response["response"] = f"I found {len(movies)} movies and {len(tv_shows)} TV shows for you."
+                    print(f"DEBUG: Successfully parsed {len(movies)} movies and {len(tv_shows)} TV shows")
+                    return final_response
+            except json.JSONDecodeError as e:
                 print(f"DEBUG: JSON Parse Error: {e}")
+                print(f"DEBUG: Problematic JSON (first 1000 chars): {json_str[:1000]}")
+
+        # Try to parse as direct JSON (when format=json was used)
+        try:
+            items = json.loads(llm_output)
+            if isinstance(items, list) and len(items) > 0:
+                # Enrich with poster_url from candidates
+                for item in items:
+                    for i in range(len(results['ids'][0])):
+                        meta = results['metadatas'][0][i]
+                        if str(meta['id']) == str(item.get('id')):
+                            item['poster_url'] = meta.get('poster_url', '')
+                            break
+                
+                final_response["items"] = items
+                final_response["response"] = f"I found {len(items)} recommendations for you."
+                print(f"DEBUG: Successfully parsed {len(items)} items from direct JSON")
+                return final_response
+        except:
+            print("DEBUG: Not direct JSON, trying fallback parsing...")
         
         # Fallback: Parse bullet points manually from conversational response
         if not final_response["items"]:
@@ -225,7 +273,7 @@ async def recommend(request: QueryRequest):
                     final_response["response"] = "Here are my handpicked recommendations."
                     print(f"DEBUG: Fallback parsing found {len(items)} items")
         
-        if not final_response["items"]:
+        if not final_response["movies"] and not final_response["tv_shows"]:
             print(f"DEBUG: No items found at all.")
             final_response["response"] = "Unable to process recommendations. Please try again."
 
